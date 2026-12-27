@@ -1,20 +1,20 @@
 [Unit]
 Description=EPSOLAR SCC to MQTT
-After=syslog.target
+After=network.target
 
 [Service]
-Type=simple
-User=pconroy
-Group=pconroy
-WorkingDirectory=/home/pconroy/EPSOLAR_MQTT
-ExecStart=/home/pconroy/EPSOLAR_MQTT/dist/Debug/GNU-Linux/epsolar_mqtt -s 60 -v 3 -i 1 -p /dev/ttyACM1 -h 192.168.8.239
-StandardOutput=null
-StandardError=null
-Restart=always
-RestartSec=60
+Type=exec
+User=epsolar
+Group=dialout
+WorkingDirectory=/tmp
+ExecStart=/usr/local/bin/epsolar_mqtt -s 60 -v 3 -i 1 -p /dev/ttyACM1 -h localhost
+StandardOutput=journal
+StandardError=journal
+Restart=on-failure
+RestartSec=10
 
 [Install]
-WantedBy=default.target
+WantedBy=multi-user.target
 
 #
 # After this the steps are:

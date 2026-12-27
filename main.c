@@ -1,206 +1,170 @@
-/* 
- * File:   main.c
- * Author: pconroy
- *
- *  This program reads the data from an EPEver Solar Charge Controller and
- *  pumps it our as a JSON formatted message to an MQTT broker
- * 
- * Created on February 18, 2020, 4:12 PM
- * 
- * Libraries:
- *  -llibmqttrv -lepsolar -llog4c -lcjson -lmosquitto -lmodbus -lavahi-client -lavahi-common
- * 
- */
-
+/* EPSOLAR_MQTT - solar controller telemetry publisher */
 #include <stdio.h>
 #include <stdlib.h>
-#include <pthread.h>
 #include <string.h>
 #include <getopt.h>
 #include <unistd.h>
+#include <signal.h>
+#include <errno.h>
+#include <math.h>
+#include <time.h>
+#include <stdatomic.h>
+#include <mosquitto.h>
 #include "log4c.h"
-#include "libmqttrv.h"
-#include "libepsolar.h"
+#include "jsonMessageMaker.h"
+
+static volatile sig_atomic_t stopping;
+static int interval = 60, controllerID = 1, slave = 1, level = 3;
+static int syncClock = 1, extraData, simulate, once, stdoutMode;
+static const char *host = "localhost", *top = "SCC", *device;
+static char dataTopic[1024], statusTopic[1024];
+static struct mosquitto *mqtt;
+static atomic_int mqttOnline;
+static void onConnect(struct mosquitto *m, void *arg, int rc)
+{ (void)m; (void)arg; atomic_store(&mqttOnline, rc == 0); }
+static void onDisconnect(struct mosquitto *m, void *arg, int rc)
+{ (void)m; (void)arg; (void)rc; atomic_store(&mqttOnline, 0); }
 
 
-
-
-static  char    *version = "EPSOLAR_MQTT SCC Data Publisher - version 1.0.1 (using port cmd line)";
-
-
-static  int     sleepSeconds = 60;                  // How often to send out SCC data packets
-static  char    *brokerHost = "mqttrv.local";       // default address of our MQTT broker
-static  int     passedInBrokerHost = FALSE;         // TRUE if they passed it in via the command line
-static  int     loggingLevel = 3;
-
-static  char    *topTopic = "SCC";                  // MQTT top level topic
-static  char    publishTopic[ 1024 ];               // published data will be on "<topTopic>/<controlleID>/DATA"
-static  char    subscriptionTopic[ 1024 ];          // subscribe to <"<topTopic>/<controlleID>/COMMAND"
-
-static  int     synchClocks  = TRUE;
-static  int     controllerID = 1;
-static  char    *devicePortName = NULL;
-
-//
-// GLOBAL
-int             sendExtraData = FALSE;
-
-//  
-// Forwards
-static  void    parseCommandLine( int, char ** );
-extern  char    *realTimeDataToJSON( const char *publishTopic, epsolarRealTimeData_t *rtData );
-extern  void    *processInboundCommand( void * );
-
-
-
-// -----------------------------------------------------------------------------
-int main (int argc, char* argv[]) 
-{    
-    printf( "%s\n", version );
-    
-    parseCommandLine( argc, argv );
-    Logger_Initialize( "/tmp/epsolar_mqtt.log", loggingLevel );           
-    Logger_LogWarning( "EPSOLAR_MQTT version: [%s]\n", version );
-    Logger_LogWarning( "  libepsolar version: [%s]\n", epsolarGetVersion() );
-    Logger_LogWarning( "  libmodbus version: [%s]\n", LIBMODBUS_VERSION_STRING );
-    Logger_LogWarning( "  libmqttrv version: [%s]\n", MQTT_GetLibraryVersion() );
-    
-    //
-    //  Connect to the EPSolar Solar Charge Controller
-    
-    //  Second parmeter is Modbus Slave ID.  '1' is fine
-    if (!epsolarModbusConnect( devicePortName, 1 )) {
-        Logger_LogFatal( "Unable to open default device port %s to connect to the solar charge controller\n", epsolarGetDefaultPortName() );
-        return( EXIT_FAILURE );
+static void stopHandler(int sig) { (void)sig; stopping = 1; }
+static long number(const char *s, long min, long max)
+{
+    char *end;
+    errno = 0;
+    long n = strtol(s, &end, 10);
+    if (errno || end == s || *end || n < min || n > max) {
+        fprintf(stderr, "Invalid numeric option: %s\n", s);
+        exit(EXIT_FAILURE);
     }
-    
-    //
-    // Create a FIFO queue for our incoming Commands over MQTT
-    //createQueue( 0, 0 );
-
-    //
-    struct mosquitto *aMosquittoInstance;
-    if (!passedInBrokerHost) {
-        Logger_LogWarning( "No MQTT Broker host passed in on command line - trying mDNS to locate broker.\n" );
-        MQTT_ConnectRV( &aMosquittoInstance, 60 );
-    } else {
-        Logger_LogWarning( "MQTT Broker host (%s) passed in on command line. Looking for JUST THAT ONE\n.", brokerHost );
-        if (!MQTT_Initialize( brokerHost, 1883, &aMosquittoInstance )) {
-            Logger_LogFatal( "Unable to find a broker by that name [%s] - we will exit.\n", brokerHost );
+    return n;
+}
+static void help(void)
+{
+    puts("-h HOST -t TOPIC -s SECONDS -i ID -p DEVICE -v LEVEL -c (no clock sync) -x (extra data)\n"
+         "--slave ID --simulate --once --stdout --help");
+}
+static void parse(int argc, char **argv)
+{
+    static const struct option opts[] = {
+        {"slave",1,0,1000},{"simulate",0,0,1001},{"once",0,0,1002},
+        {"stdout",0,0,1003},{"help",0,0,1004},{0,0,0,0}};
+    int c;
+    while ((c = getopt_long(argc, argv, "h:t:s:i:p:v:cx", opts, NULL)) != -1) {
+        switch(c) {
+        case 'h': host=optarg; break;
+        case 't': top=optarg; break;
+        case 's': interval=number(optarg,1,86400); break;
+        case 'i': controllerID=number(optarg,1,2147483647); break;
+        case 'p': device=optarg; break;
+        case 'v': level=number(optarg,1,5); break;
+        case 'c': syncClock=0; break;
+        case 'x': extraData=1; break;
+        case 1000: slave=number(optarg,1,247); break;
+        case 1001: simulate=1; break;
+        case 1002: once=1; break;
+        case 1003: stdoutMode=1; break;
+        case 1004: help(); exit(0);
+        default: help(); exit(1);
         }
     }
-    
-#if 0    
-    //
-    //  Start up a new thread to watch the Command Queue
-    pthread_t   commandProcessingThread;
-    if(pthread_create( &commandProcessingThread, NULL, processInboundCommand, NULL ) ) {
-        Logger_LogFatal( "Unable to start the command processing thread!\n" );
-        perror( "Error:" );
-        return -1;
+    if (optind != argc || !*top || strpbrk(top,"+#") || !*host || strlen(top)>950) exit(1);
+    snprintf(dataTopic,sizeof dataTopic,"%s/%s%d/DATA",top,simulate?"SIM/":"",controllerID);
+    snprintf(statusTopic,sizeof statusTopic,"%s/%s%d/STATUS",top,simulate?"SIM/":"",controllerID);
+}
+static int publish(const char *topic, const char *payload, int qos, int retain)
+{
+    if (stdoutMode) { puts(payload); fflush(stdout); return 0; }
+    if (!atomic_load(&mqttOnline)) return MOSQ_ERR_NO_CONN;
+    int rc=mosquitto_publish(mqtt,NULL,topic,(int)strlen(payload),payload,qos,retain);
+    if (rc != MOSQ_ERR_SUCCESS) Logger_LogWarning("MQTT publish: %s\n",mosquitto_strerror(rc));
+    return rc;
+}
+static void status(int online, int controller)
+{
+    char buf[256];
+    snprintf(buf,sizeof buf,"{\"version\":\"1.0\",\"mqttOnline\":%s,\"controllerOnline\":%s,\"dateTime\":\"%s\"}",online?"true":"false",controller?"true":"false",getCurrentDateTime());
+    if (!stdoutMode) publish(statusTopic,buf,1,1);
+}
+static int valid(const epsolarRealTimeData_t *d)
+{
+    const double values[]={d->pvVoltage,d->pvCurrent,d->pvPower,d->loadVoltage,d->loadCurrent,d->loadPower,d->batteryVoltage,d->batteryStateOfCharge,d->batteryMinVoltage,d->batteryMaxVoltage,d->energyConsumedToday,d->energyConsumedMonth,d->energyConsumedYear,d->energyConsumedTotal,d->energyGeneratedToday,d->energyGeneratedMonth,d->energyGeneratedYear,d->energyGeneratedTotal};
+    for(size_t i=0;i<sizeof values/sizeof *values;i++) if(!isfinite(values[i]) || values[i]<0) return 0;
+    return d->batteryVoltage>0 && d->batteryStateOfCharge<=100 && isfinite(d->batteryCurrent);
+}
+static void synthetic(epsolarRealTimeData_t *d)
+{
+    double wave=sin(time(NULL)/30.0);
+    d->pvVoltage=38.2; d->pvCurrent=3.1+wave*.2; d->pvPower=d->pvVoltage*d->pvCurrent;
+    d->batteryVoltage=13.4; d->batteryCurrent=8.2; d->batteryStateOfCharge=94;
+    d->batteryMinVoltage=12.8; d->batteryMaxVoltage=14.4; d->batteryTemperature=22;
+    d->loadVoltage=13.4; d->loadCurrent=.63; d->loadPower=d->loadVoltage*d->loadCurrent;
+    d->controllerTemp=32; d->loadIsOn=1; d->chargerStatusNormal=1; d->chargerRunning=1;
+    d->pvStatus="Normal"; d->batteryStatus="Normal"; d->batteryChargingStatus="Boost";
+    d->loadLevel="Light"; d->loadControlMode="Manual";
+    d->energyGeneratedToday=.82; d->energyGeneratedMonth=18.24; d->energyGeneratedYear=142.31; d->energyGeneratedTotal=821.22;
+    d->energyConsumedToday=.31; d->energyConsumedMonth=8.42; d->energyConsumedYear=64.31; d->energyConsumedTotal=412.92;
+    time_t now=time(NULL); struct tm tm;
+    if(localtime_r(&now,&tm)) strftime(d->controllerClock,sizeof d->controllerClock,"%d/%m/%y %H:%M:%S",&tm);
+}
+static void waitSeconds(int n) { while(n-- > 0 && !stopping) sleep(1); }
+int main(int argc,char **argv)
+{
+    parse(argc,argv);
+    if(simulate && extraData) fprintf(stderr,"Simulation supplies base telemetry only; -x ignored.\n");
+    signal(SIGINT,stopHandler); signal(SIGTERM,stopHandler);
+    Logger_Initialize("/tmp/epsolar_mqtt.log",level);
+    int result=EXIT_SUCCESS, connected=0, loopStarted=0, initialized=0;
+    cJSON *extra=NULL;
+    time_t extraAt=0;
+    if (!stdoutMode) {
+        if(mosquitto_lib_init()!=MOSQ_ERR_SUCCESS) {result=1; goto done;}
+        initialized=1;
+        mqtt=mosquitto_new(NULL,true,NULL);
+        if(!mqtt) {result=1; goto done;}
+        mosquitto_connect_callback_set(mqtt,onConnect);
+        mosquitto_disconnect_callback_set(mqtt,onDisconnect);
+        const char *will="{\"version\":\"1.0\",\"mqttOnline\":false,\"controllerOnline\":false}";
+        if(mosquitto_will_set(mqtt,statusTopic,(int)strlen(will),will,1,true) || mosquitto_reconnect_delay_set(mqtt,2,30,true)) {result=1; goto done;}
+        while(!stopping && mosquitto_connect_async(mqtt,host,1883,30)!=MOSQ_ERR_SUCCESS) {if(once){result=1;goto done;} waitSeconds(5);}
+        if(stopping) goto done;
+        if(mosquitto_loop_start(mqtt)!=MOSQ_ERR_SUCCESS) {result=1;goto done;}
+        loopStarted=1;
+        if(once) { for(int i=0;i<10 && !atomic_load(&mqttOnline) && !stopping;i++) waitSeconds(1); }
     }
-#endif 
-    
-
-    //
-    //  Concatenate topTopic and controller ID to create our Pub and Sub Topics
-    snprintf( publishTopic, sizeof publishTopic, "%s/%d/%s", topTopic, controllerID, "DATA" );
-    Logger_LogWarning( "Publishing messages to MQTT Topic [%s]\n", publishTopic );
-    
-    snprintf( subscriptionTopic, sizeof subscriptionTopic, "%s/%d/%s", topTopic, controllerID, "COMMAND" );
-    Logger_LogWarning( "Subscribing to commands on MQTT Topic [%s]\n", subscriptionTopic );
-    MQTT_Subscribe( aMosquittoInstance, subscriptionTopic, 0 );
-
-        
-    //
-    //  Loop forever - read SCC data and send it out
-    epsolarRealTimeData_t   realTimeData;
-    
-    while (TRUE) {
-        if (synchClocks)
-            eps_setRealtimeClockToNow();
-        
-        //
-        //  every time thru the loop - zero out the structs!
-        memset( &realTimeData, '\0', sizeof( epsolarRealTimeData_t ) );
-        epsolarGetRealTimeData( &realTimeData );
-        
-        //
-        // craft a JSON message from the data 
-        char    *jsonMessage = realTimeDataToJSON( publishTopic, &realTimeData );
-       
-        //
-        // Publish it to our MQTT broker; QoS = 0
-        MQTT_Publish( aMosquittoInstance, publishTopic, jsonMessage, 0 );
-        
-        free( jsonMessage );
-        sleep( sleepSeconds );
+    while(!stopping) {
+        epsolarRealTimeData_t d={0};
+        if(simulate) synthetic(&d);
+        else {
+            if(!connected) connected=epsolarModbusConnect(device,slave);
+            if(!connected) {status(1,0); if(once){result=1;break;} waitSeconds(5);continue;}
+            /* The controller clock drifts rapidly: sync every polling cycle intentionally. */
+            if(syncClock && eps_setRealtimeClockToNow()!=0) Logger_LogWarning("Clock synchronization failed\n");
+            epsolarGetRealTimeData(&d);
+        }
+        if(!valid(&d)) {
+            Logger_LogWarning("Invalid controller telemetry; reconnecting\n");
+            status(1,0);
+            if(connected) epsolarModbusDisconnect();
+            connected=0; cJSON_Delete(extra); extra=NULL;
+            if(once){result=1;break;} waitSeconds(5);continue;
+        }
+        if(extraData && !simulate && (!extra || time(NULL)-extraAt>=900)) {
+            cJSON *fresh=readExtraData();
+            if(fresh){cJSON_Delete(extra);extra=fresh;extraAt=time(NULL);}
+        }
+        char *json=realTimeDataToJSON(dataTopic,&d,extra);
+        status(1,1);
+        if(!json || publish(dataTopic,json,0,0)!=0) {if(once) result=1;}
+        free(json);
+        if(once){waitSeconds(1);break;}
+        waitSeconds(interval);
     }
-
-    
-    //
-    // we never get here!
-    MQTT_Unsubscribe( aMosquittoInstance, subscriptionTopic );
-    MQTT_Teardown( aMosquittoInstance, NULL );
-
-    //if (pthread_join( commandProcessingThread, NULL )) {
-    //    Logger_LogError( "Shutting down but unable to join the commandProcessingThread\n" );
-    //}    
-    
-    //destroyQueue();
-    
-    Logger_LogWarning( "Exiting (should not happen)" );
+done:
+    cJSON_Delete(extra);
+    if(connected) epsolarModbusDisconnect();
+    if(loopStarted){status(0,0);mosquitto_disconnect(mqtt);mosquitto_loop_stop(mqtt,false);}
+    if(mqtt) mosquitto_destroy(mqtt);
+    if(initialized) mosquitto_lib_cleanup();
     Logger_Terminate();
-    
-    return( EXIT_SUCCESS );
+    return result;
 }
-
-// -----------------------------------------------------------------------------
-static
-void    showHelp()
-{
-    puts( "Options" );
-    puts( "  -h  <string>   MQTT host to connect to" );
-    puts( "  -t  <string>   MQTT top level topic" );
-    puts( "  -s  N          sleep between sends <seconds>" );
-    puts( "  -i  N          give this controller an identifier (defaults to 1)" );
-    puts( "  -p  <string>   open this /dev/port to talk to contoller (defaults to /dev/ttyUSB0)" );
-    puts( "  -v  N          logging level 1..5" );
-    puts( "  -c             do NOT synch clocks (default is to synch)" );
-    exit( 1 ); 
-}
-
-// -----------------------------------------------------------------------------
-static
-void    parseCommandLine (int argc, char *argv[])
-{
-    //
-    //  Options
-    //  -h  <string>    MQTT host to connect to
-    //  -t  <string>    MQTT top level topic
-    //  -s  N           sleep between sends <seconds>
-    //  -i  <string>    give this controller an identifier (defaults to LS1024B_1)
-    //  -p  <string>    open this /dev/port to talk to contoller (defaults to /dev/ttyUSB0
-    //  -x              send extra data
-    //  -c              do NOT synch controller clock
-    char    c;
-    
-    while (((c = getopt( argc, argv, "h:t:s:i:p:v:j:c:x" )) != -1) && (c != 255)) {
-        switch (c) {
-            case 'h':   brokerHost = optarg;
-                        passedInBrokerHost = TRUE;
-                        break;
-                        
-            case 's':   sleepSeconds = atoi( optarg );  break;
-            case 't':   topTopic = optarg;              break;
-            case 'i':   controllerID = atoi( optarg );  break;
-            case 'p':   devicePortName = optarg;        break;
-            case 'v':   loggingLevel = atoi( optarg );  break;
-            case 'c':   synchClocks = FALSE;            break;
-            case 'x':   sendExtraData = TRUE;           break;
-            
-            default:    showHelp();     break;
-        }
-    }
-}
-

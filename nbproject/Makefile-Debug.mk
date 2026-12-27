@@ -53,7 +53,7 @@ FFLAGS=
 ASFLAGS=
 
 # Link Libraries and Options
-LDLIBSOPTIONS=-llibmqttrv -lepsolar -llog4c
+LDLIBSOPTIONS=-lepsolar -llog4c -lcjson -lmosquitto -lmodbus -lm -lpthread
 
 # Build Targets
 .build-conf: ${BUILD_SUBPROJECTS}
@@ -61,17 +61,17 @@ LDLIBSOPTIONS=-llibmqttrv -lepsolar -llog4c
 
 ${CND_DISTDIR}/${CND_CONF}/${CND_PLATFORM}/epsolar_mqtt: ${OBJECTFILES}
 	${MKDIR} -p ${CND_DISTDIR}/${CND_CONF}/${CND_PLATFORM}
-	${LINK.c} -o ${CND_DISTDIR}/${CND_CONF}/${CND_PLATFORM}/epsolar_mqtt ${OBJECTFILES} ${LDLIBSOPTIONS} -lcjson -lmosquitto -lmodbus -lavahi-client -lavahi-common
+	${LINK.c} -o ${CND_DISTDIR}/${CND_CONF}/${CND_PLATFORM}/epsolar_mqtt ${OBJECTFILES} ${LDLIBSOPTIONS}
 
 ${OBJECTDIR}/jsonMessageMaker.o: jsonMessageMaker.c
 	${MKDIR} -p ${OBJECTDIR}
 	${RM} "$@.d"
-	$(COMPILE.c) -g -std=c99 -MMD -MP -MF "$@.d" -o ${OBJECTDIR}/jsonMessageMaker.o jsonMessageMaker.c
+	$(COMPILE.c) -g -std=gnu11 -Wall -Wextra -MMD -MP -MF "$@.d" -o ${OBJECTDIR}/jsonMessageMaker.o jsonMessageMaker.c
 
 ${OBJECTDIR}/main.o: main.c
 	${MKDIR} -p ${OBJECTDIR}
 	${RM} "$@.d"
-	$(COMPILE.c) -g -std=c99 -MMD -MP -MF "$@.d" -o ${OBJECTDIR}/main.o main.c
+	$(COMPILE.c) -g -std=gnu11 -Wall -Wextra -MMD -MP -MF "$@.d" -o ${OBJECTDIR}/main.o main.c
 
 # Subprojects
 .build-subprojects:

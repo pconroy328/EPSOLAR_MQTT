@@ -53,7 +53,7 @@ FFLAGS=
 ASFLAGS=
 
 # Link Libraries and Options
-LDLIBSOPTIONS=
+LDLIBSOPTIONS=-lepsolar -llog4c -lcjson -lmosquitto -lmodbus -lm -lpthread
 
 # Build Targets
 .build-conf: ${BUILD_SUBPROJECTS}
@@ -66,12 +66,12 @@ ${CND_DISTDIR}/${CND_CONF}/${CND_PLATFORM}/epsolar_mqtt: ${OBJECTFILES}
 ${OBJECTDIR}/jsonMessageMaker.o: jsonMessageMaker.c
 	${MKDIR} -p ${OBJECTDIR}
 	${RM} "$@.d"
-	$(COMPILE.c) -O2 -std=c99 -MMD -MP -MF "$@.d" -o ${OBJECTDIR}/jsonMessageMaker.o jsonMessageMaker.c
+	$(COMPILE.c) -O2 -std=gnu11 -Wall -Wextra -MMD -MP -MF "$@.d" -o ${OBJECTDIR}/jsonMessageMaker.o jsonMessageMaker.c
 
 ${OBJECTDIR}/main.o: main.c
 	${MKDIR} -p ${OBJECTDIR}
 	${RM} "$@.d"
-	$(COMPILE.c) -O2 -std=c99 -MMD -MP -MF "$@.d" -o ${OBJECTDIR}/main.o main.c
+	$(COMPILE.c) -O2 -std=gnu11 -Wall -Wextra -MMD -MP -MF "$@.d" -o ${OBJECTDIR}/main.o main.c
 
 # Subprojects
 .build-subprojects:

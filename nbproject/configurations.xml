@@ -41,11 +41,10 @@
         </cTool>
         <linkerTool>
           <linkerLibItems>
-            <linkerLibLibItem>libmqttrv</linkerLibLibItem>
             <linkerLibLibItem>epsolar</linkerLibLibItem>
             <linkerLibLibItem>log4c</linkerLibLibItem>
           </linkerLibItems>
-          <commandLine>-lcjson -lmosquitto -lmodbus -lavahi-client -lavahi-common</commandLine>
+          <commandLine>-lcjson -lmosquitto -lmodbus -lm -lpthread</commandLine>
         </linkerTool>
       </compileType>
       <item path="jsonMessageMaker.c" ex="false" tool="0" flavor2="0">
@@ -73,6 +72,13 @@
         <asmTool>
           <developmentMode>5</developmentMode>
         </asmTool>
+        <linkerTool>
+          <linkerLibItems>
+            <linkerLibLibItem>epsolar</linkerLibLibItem>
+            <linkerLibLibItem>log4c</linkerLibLibItem>
+          </linkerLibItems>
+          <commandLine>-lcjson -lmosquitto -lmodbus -lm -lpthread</commandLine>
+        </linkerTool>
       </compileType>
       <item path="jsonMessageMaker.c" ex="false" tool="0" flavor2="0">
       </item>
