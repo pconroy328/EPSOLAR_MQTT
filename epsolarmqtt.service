@@ -1,13 +1,14 @@
 [Unit]
 Description=EPSOLAR SCC to MQTT
-After=network.target
+After=network.target mosquitto.service
 
 [Service]
 Type=exec
-User=epsolar
-Group=dialout
+User=pconroy
+Group=pconroy
+SupplementaryGroups=dialout
 WorkingDirectory=/tmp
-ExecStart=/usr/local/bin/epsolar_mqtt -s 60 -v 3 -i 1 -p /dev/ttyACM1 -h localhost
+ExecStart=/home/pconroy/EPSOLAR_MQTT/dist/Debug/GNU-Linux/epsolar_mqtt -s 60 -v 3 -i 1 -p /dev/serial/by-id/usb-1a86_USB_Single_Serial_545C061230-if00 -h 192.168.8.239
 StandardOutput=journal
 StandardError=journal
 Restart=on-failure
@@ -16,10 +17,3 @@ RestartSec=10
 [Install]
 WantedBy=multi-user.target
 
-#
-# After this the steps are:
-# Create the unit file in /etc/systemd/system (the file name before .service will be the name you call to start/stop/restart the service)
-# Set file permissions to 644
-# Tell systemd that there is a new unit file: systemctl daemon-reload
-# Start service: systemctl start <service>
-# Check the service status: systemctl status <service>
